@@ -166,20 +166,22 @@ const tvdbMatchWindow = 7 * 24 * time.Hour
 const tvdbOneOffWindow = 31 * 24 * time.Hour
 
 // tvdbIndex is a series' dated TheTVDB episodes by normalised title, by
-// number and, for specials, by air date, and the first and last of
-// their dates.
+// number and, for specials, by air date, the first and last of their
+// dates, and the first date of each season.
 type tvdbIndex struct {
 	byTitle     map[string][]TVDBEpisode
 	byNumber    map[[2]int]TVDBEpisode
 	specialsOn  map[string][]TVDBEpisode
+	seasonFirst map[int]time.Time
 	first, last time.Time
 }
 
 func newTVDBIndex(eps []TVDBEpisode) tvdbIndex {
 	idx := tvdbIndex{
-		byTitle:    map[string][]TVDBEpisode{},
-		byNumber:   map[[2]int]TVDBEpisode{},
-		specialsOn: map[string][]TVDBEpisode{},
+		byTitle:     map[string][]TVDBEpisode{},
+		byNumber:    map[[2]int]TVDBEpisode{},
+		specialsOn:  map[string][]TVDBEpisode{},
+		seasonFirst: map[int]time.Time{},
 	}
 	for _, e := range eps {
 		if e.Episode < 1 {
@@ -199,6 +201,9 @@ func newTVDBIndex(eps []TVDBEpisode) tvdbIndex {
 		if aired.After(idx.last) {
 			idx.last = aired
 		}
+		if first, ok := idx.seasonFirst[e.Season]; !ok || aired.Before(first) {
+			idx.seasonFirst[e.Season] = aired
+		}
 		if e.Season == 0 {
 			day := aired.Format("2006-01-02")
 			idx.specialsOn[day] = append(idx.specialsOn[day], e)
@@ -211,6 +216,8 @@ func newTVDBIndex(eps []TVDBEpisode) tvdbIndex {
 // matched outside tvdbMatchWindow has nothing else to back it, a match
 // on what follows a grouping label could be an extra about the episode,
 // and one on the air date alone could be anything else shown that day.
+// An episode number in the season its titled series is (inTitledSeason)
+// is as strong as an air date.
 const (
 	matchedOffWindow = iota
 	matchedOnAirDate
@@ -269,6 +276,127 @@ func (idx tvdbIndex) titleMatches(subtitle, airDate string) (tvdbMatch, int) {
 		}
 	}
 	return found, n
+}
+
+// tvdbSeasonSlack is how far iPlayer's date for an episode of a titled
+// series (titledSeasons) may be before the season's first TheTVDB date or
+// after the episode's own: the two disagree by a day when an episode goes
+// out around midnight.
+const tvdbSeasonSlack = 24 * time.Hour
+
+// titledLabel returns the title a subtitle numbers an episode under when
+// that is all the subtitle says, "The Running Grave" for "The Running
+// Grave: Episode 1" and "Children of Earth" for "Children of Earth: 1.
+// Day One", or "". A part of a story under a further label ("Tales:
+// The Tenth Planet: Episode 1") has none.
+func titledLabel(subtitle string) string {
+	label, rest, ok := strings.Cut(subtitle, ": ")
+	if !ok || strings.TrimSpace(label) == "" {
+		return ""
+	}
+	if !reLeadingEpisodeNum.MatchString(rest) && !reWholeEpisodePart.MatchString(rest) {
+		return ""
+	}
+	return label
+}
+
+// titledEpisode reports whether p is an episode of a series iPlayer gives
+// a title and no number, with its own episode number from BBC data: the
+// series is only assumed to be Series 1 (GitHub #32). A special is not,
+// nor is an episode numbered from air-date order.
+func titledEpisode(p *store.Programme) bool {
+	return p.SeriesAssumed && !p.EpisodeAssumed && p.EpisodeNum > 0 && !isSpecial(p.Episode) && titledLabel(p.Episode) != ""
+}
+
+// seasonsOnAir returns the TheTVDB seasons, specials aside, that have an
+// episode of p's number and were on air on p's iPlayer date. With
+// anchored, the date is near the episode's own: no more than
+// tvdbMatchWindow before it, as a title match allows, and no more than
+// tvdbSeasonSlack after. Without, it is anywhere from the season's first
+// episode, less tvdbSeasonSlack, to the episode's own, plus it: iPlayer
+// dates a box set by its release.
+func (idx tvdbIndex) seasonsOnAir(p *store.Programme, anchored bool) []int {
+	aired, err := time.Parse("2006-01-02", p.AirDate)
+	if err != nil {
+		return nil
+	}
+	var seasons []int
+	for season, first := range idx.seasonFirst {
+		e, ok := idx.byNumber[[2]int{season, p.EpisodeNum}]
+		if season < 1 || !ok {
+			continue
+		}
+		// newTVDBIndex lists only episodes with a valid air date.
+		own, _ := time.Parse("2006-01-02", e.AirDate)
+		from := first.Add(-tvdbSeasonSlack)
+		if anchored {
+			from = own.Add(-tvdbMatchWindow)
+		}
+		if !aired.Before(from) && !aired.After(own.Add(tvdbSeasonSlack)) {
+			seasons = append(seasons, season)
+		}
+	}
+	return seasons
+}
+
+// titledSeasons returns the TheTVDB season of each series that iPlayer
+// gives a title and no number, by that title (titledLabel). Strike's
+// series are stories, "The Running Grave: Episode 1", and TheTVDB titles
+// every one of their episodes "Episode N", so no title tells Season 7
+// from Season 1. A titled series is the season that one of its episodes
+// (titledEpisode) is anchored in: the only season with an episode of its
+// number shown within tvdbMatchWindow after its iPlayer date, or the day
+// before. It has none when its episodes are anchored in different seasons,
+// or when a title match (matched) puts one of its programmes in another
+// season, specials aside: One Piece's "East Blue (1-61)" episodes are Season 1 by their
+// titles, though iPlayer released them while Season 22 was on air.
+//
+// A story within a season is numbered from 1 as well, but its episodes
+// are shown after the season's of those numbers ("The Faceless Ones:
+// Episode 2", seven months after Season 4's second episode), and a repeat
+// is dated after them too. GitHub #61.
+func (idx tvdbIndex) titledSeasons(progs []*store.Programme, matched map[*store.Programme]tvdbMatch) map[string]int {
+	seasons := map[string]int{}
+	set := func(label string, season int) {
+		if s, seen := seasons[label]; seen && s != season {
+			season = -1
+		}
+		seasons[label] = season
+	}
+	for _, p := range progs {
+		if !titledEpisode(p) {
+			continue
+		}
+		if on := idx.seasonsOnAir(p, true); len(on) == 1 {
+			set(titledLabel(p.Episode), on[0])
+		} else if len(on) > 1 {
+			set(titledLabel(p.Episode), -1)
+		}
+	}
+	for p, m := range matched {
+		label := titledLabel(p.Episode)
+		// A special among them is no season's episode.
+		if s, seen := seasons[label]; seen && m.Season > 0 && s != m.Season {
+			seasons[label] = -1
+		}
+	}
+	return seasons
+}
+
+// inTitledSeason returns the TheTVDB episode of p's number in the season
+// its titled series is (titledSeasons), when the season was on air on p's
+// iPlayer date. Only the series' anchor need be dated near its own
+// episode: "Troubled Blood: Episode 4" is dated with the box set, eight
+// days before TheTVDB's date for it. GitHub #61.
+func (idx tvdbIndex) inTitledSeason(p *store.Programme, seasons map[string]int) (TVDBEpisode, bool) {
+	if !titledEpisode(p) {
+		return TVDBEpisode{}, false
+	}
+	season, ok := seasons[titledLabel(p.Episode)]
+	if !ok || season < 1 || !slices.Contains(idx.seasonsOnAir(p, false), season) && !slices.Contains(idx.seasonsOnAir(p, true), season) {
+		return TVDBEpisode{}, false
+	}
+	return idx.byNumber[[2]int{season, p.EpisodeNum}], true
 }
 
 // specialOn returns the one TheTVDB special that aired on airDate. When
@@ -467,7 +595,9 @@ func (c tvdbClaim) apply() {
 // borne out, or is near and not a special's number; nor when its title
 // fits more than one TheTVDB episode. Failing both, a programme datable
 // accepts claims the episode its specific title matches at any date
-// (titleAnyDate). When programmes with different PIDs claim one episode,
+// (titleAnyDate), or the episode of its number in the season its titled
+// series is (inTitledSeason). When programmes with different PIDs claim
+// one episode,
 // another version of a programme ("<subtitle> - Signed", "<subtitle>
 // (Animated)") gives way to the version it is of, a weaker claim gives
 // way to a stronger one, and claims below a full title match keep the
@@ -483,11 +613,19 @@ func (c tvdbClaim) apply() {
 func (idx tvdbIndex) resolve(progs []*store.Programme, eligible, datable func(*store.Programme) bool) (won []tvdbClaim, contradicted []*store.Programme) {
 	claims := map[[2]int][]tvdbClaim{}
 	var considered []*store.Programme
+	// The programmes of the show's own name with no match so far, and the
+	// matches of the rest, for titledSeasons.
+	var unmatched []*store.Programme
+	var own []*store.Programme
+	matched := map[*store.Programme]tvdbMatch{}
 	for _, p := range progs {
 		if !eligible(p) || isDateLikeSubtitle(p.Episode) {
 			continue
 		}
 		considered = append(considered, p)
+		if datable(p) {
+			own = append(own, p)
+		}
 		m, n := idx.titleMatches(p.Episode, p.AirDate)
 		if n != 1 {
 			if n > 1 || !datable(p) {
@@ -502,13 +640,49 @@ func (idx tvdbIndex) resolve(progs []*store.Programme, eligible, datable func(*s
 				m, ok = idx.specialOn(p.Episode, p.AirDate)
 			}
 			if !ok {
-				if m, ok = idx.titleAnyDate(p); !ok {
-					continue
-				}
+				m, ok = idx.titleAnyDate(p)
+			}
+			if !ok {
+				unmatched = append(unmatched, p)
+				continue
 			}
 		}
+		matched[p] = m
 		k := [2]int{m.Season, m.Episode}
 		claims[k] = append(claims[k], tvdbClaim{prog: p, tvdbMatch: m})
+	}
+	titled := idx.titledSeasons(own, matched)
+	// The numbers programmes go out with that TheTVDB bears out.
+	standsAt := map[[2]int]bool{}
+	for _, p := range considered {
+		if s, e, ok := givenNumber(p); ok {
+			if v := idx.checkGuess(s, e, p.Episode, p.AirDate); v == guessConfirmed || v == guessNear {
+				standsAt[[2]int{s, e}] = true
+			}
+		}
+	}
+	var titledClaims []tvdbClaim
+	for _, p := range unmatched {
+		e, ok := idx.inTitledSeason(p, titled)
+		if !ok {
+			continue
+		}
+		// Its own number, borne out, stands as it is.
+		if v := idx.checkGuess(p.Series, p.EpisodeNum, p.Episode, p.AirDate); e.Season == p.Series && (v == guessConfirmed || v == guessNear) {
+			continue
+		}
+		// A number another programme has by its title, or goes out with
+		// and TheTVDB bears out, is that programme's: "Extra Time: Episode
+		// 1", shown the day after "Series 2: Episode 1", is not S02E01.
+		k := [2]int{e.Season, e.Episode}
+		if len(claims[k]) > 0 || standsAt[k] {
+			continue
+		}
+		titledClaims = append(titledClaims, tvdbClaim{prog: p, tvdbMatch: tvdbMatch{TVDBEpisode: e, strength: matchedOnAirDate}})
+	}
+	for _, c := range titledClaims {
+		k := [2]int{c.Season, c.Episode}
+		claims[k] = append(claims[k], c)
 	}
 	numbered := map[*store.Programme]bool{}
 	for _, cs := range claims {
@@ -948,6 +1122,10 @@ var (
 	// reEpisodePart is the "Episode 1" that BBC data reads an episode
 	// number from (bbc.reEpisodeNum's named form).
 	reEpisodePart = regexp.MustCompile(`(?i)^(?:episode|pennod)\s+\d+`)
+
+	// reWholeEpisodePart is a subtitle's remainder that is an episode
+	// number and nothing else, "Episode 1".
+	reWholeEpisodePart = regexp.MustCompile(`(?i)^(?:episode|pennod)\s+\d+$`)
 
 	// reVersionSuffix marks another version of a programme iPlayer also
 	// lists: "At Christmas 2025 - Signed", "The Underwater Menace: Episode

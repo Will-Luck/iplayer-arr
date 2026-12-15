@@ -39,14 +39,24 @@ func TestGitea104_RightNumberWrongContent(t *testing.T) {
 		progs []prog
 	}{
 		// Series 1 is only assumed (GitHub #32) when the subtitle numbers
-		// the episode under a label that is not "Series N".
+		// the episode under a label that is not "Series N". The TheTVDB
+		// season on air on its date numbers it (GitHub #61); with none, it
+		// is left out.
 		{
 			"QI, lettered series",
 			[]TVDBEpisode{
 				{Season: 1, Episode: 1, Title: "Adam", AirDate: "2003-09-11"},
 				{Season: 6, Episode: 1, Title: "Families (Children in Need Special)", AirDate: "2008-11-14"},
 			},
-			[]prog{{store.Programme{PID: "b00fkbs8", Episode: "Series F: 1. Family", Series: 1, SeriesAssumed: true, EpisodeNum: 1, Position: 1, AirDate: "2008-11-14"}, "out"}},
+			[]prog{{store.Programme{PID: "b00fkbs8", Episode: "Series F: 1. Family", Series: 1, SeriesAssumed: true, EpisodeNum: 1, Position: 1, AirDate: "2008-11-14"}, "S06E01"}},
+		},
+		{
+			"QI, lettered series, dated by a repeat",
+			[]TVDBEpisode{
+				{Season: 1, Episode: 1, Title: "Adam", AirDate: "2003-09-11"},
+				{Season: 6, Episode: 1, Title: "Families (Children in Need Special)", AirDate: "2008-11-14"},
+			},
+			[]prog{{store.Programme{PID: "b00fkbs8", Episode: "Series F: 1. Family", Series: 1, SeriesAssumed: true, EpisodeNum: 1, Position: 1, AirDate: "2009-06-20"}, "out"}},
 		},
 		{
 			"Torchwood, a series with a name",
@@ -55,7 +65,7 @@ func TestGitea104_RightNumberWrongContent(t *testing.T) {
 				{Season: 1, Episode: 2, Title: "Day One", AirDate: "2006-10-22"},
 				{Season: 3, Episode: 1, Title: "Day One", AirDate: "2009-07-06"},
 			},
-			[]prog{{store.Programme{PID: "b00ln5cv", Episode: "Children of Earth: 1. Day One", Series: 1, SeriesAssumed: true, EpisodeNum: 1, Position: 1, AirDate: "2009-07-06"}, "out"}},
+			[]prog{{store.Programme{PID: "b00ln5cv", Episode: "Children of Earth: 1. Day One", Series: 1, SeriesAssumed: true, EpisodeNum: 1, Position: 1, AirDate: "2009-07-06"}, "S03E01"}},
 		},
 		{
 			"Casualty, a box set under the brand",
@@ -361,6 +371,8 @@ func TestGitea104_BrowseFeedLeavesOutOtherShowOfTheName(t *testing.T) {
 
 // A Show Override that renumbers a contradicted programme keeps it, as it
 // keeps a contradicted special: the user has said what its number is.
+// The programme is dated by a repeat here, so no TheTVDB season numbers
+// it (GitHub #61).
 func TestGitea104_OverrideKeepsContradictedAssumedSeries(t *testing.T) {
 	st := newTestStore(t)
 	if err := st.PutOverride(&store.ShowOverride{ShowName: "QI", SeriesOffset: 5}); err != nil {
@@ -371,7 +383,7 @@ func TestGitea104_OverrideKeepsContradictedAssumedSeries(t *testing.T) {
 		{Season: 1, Episode: 1, Title: "Adam", AirDate: "2003-09-11"},
 		{Season: 6, Episode: 1, Title: "Families (Children in Need Special)", AirDate: "2008-11-14"},
 	})
-	results := []bbc.IBLResult{{PID: "b00fkbs8", Title: "QI", Subtitle: "Series F: 1. Family", EpisodeNum: 1, Position: 1, AirDate: "2008-11-14"}}
+	results := []bbc.IBLResult{{PID: "b00fkbs8", Title: "QI", Subtitle: "Series F: 1. Family", EpisodeNum: 1, Position: 1, AirDate: "2009-06-20"}}
 	run := func() map[string]string {
 		req := httptest.NewRequest("GET", "/newznab/api?t=tvsearch", nil)
 		w := httptest.NewRecorder()

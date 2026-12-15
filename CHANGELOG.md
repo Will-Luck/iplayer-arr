@@ -7,7 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.3] - 2026-12-15
+
 ### Fixed
+- A series that iPlayer gives a title and no number is now found under
+  its TheTVDB season. iPlayer lists each series of Strike by its story,
+  "The Running Grave: Episode 1", so every one of them went out as
+  Series 1; TheTVDB titles their episodes "Episode 1", "Episode 2", so
+  no title told them apart, and all but the real Series 1 were left out
+  as another episode's number (or went out as `Strike.S01E04`, which
+  Sonarr has no episode for). A Sonarr search for Strike S07E01 found
+  nothing and the RSS feed never offered the new episodes. Such a
+  series is now matched to the TheTVDB season that has an episode of
+  the same number shown within a week after one of its episodes' iPlayer
+  dates, and its other episodes take that season too when they are
+  dated during its run, which covers a box set released ahead of its
+  broadcasts. Strike's seven series now come out as `Strike.S01E01` to
+  `Strike.S07E05`. The same goes for a series under any other label
+  that is not a number: QI's "Series F: 1. Family" (S06E01),
+  Torchwood's "Children of Earth: 1. Day One" (S03E01) and Casualty's
+  "Lethal Legacy: Episode 1" (S46E01), which 1.9.2 left out. A repeat,
+  a story in the middle of a season, a spin-off released while a season
+  is on air and a special are numbered as before, and an episode
+  TheTVDB matches by its title keeps that number. (GitHub #61)
 - When the BBC's media selector was down (a server error or its error
   page on every try), a grab failed for good as `stream_unavailable`
   after about two minutes, and every later grab of the same episode got
