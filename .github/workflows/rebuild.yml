@@ -30,6 +30,31 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      # Build the latest release, not the default branch. The rebuild only
+      # refreshes the base image under what is already released: built from
+      # the default branch, :latest carried merged but unreleased changes
+      # under the last release's version (2026-11-15: revision 38284ec as
+      # v1.9.2+rebuild.20261115). The default branch was checked out because
+      # the first version of this workflow committed the base digest back to
+      # it; 71bfef5 (#66) moved the digest to an Actions cache, so nothing
+      # here needs a branch any more.
+      # The highest vX.Y.Z tag is the latest release; release.yml publishes
+      # :latest from each such tag. The workflow file itself still comes
+      # from the default branch, as GitHub runs scheduled workflows from it.
+      - name: Check out the latest release tag
+        id: release
+        run: |
+          TAG=$(git tag --list 'v*' | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
+          if [ -z "$TAG" ]; then
+            echo "::error::No vX.Y.Z release tag found; nothing to rebuild"
+            exit 1
+          fi
+          git checkout --quiet --detach "refs/tags/$TAG"
+          SHA=$(git rev-parse HEAD)
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "Latest release: $TAG at $SHA"
+
       - name: Get current base image digest
         id: current
         run: |
@@ -83,7 +108,7 @@ jobs:
         if: steps.check.outputs.changed == 'true'
         id: version
         run: |
-          TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "dev")
+          TAG="${{ steps.release.outputs.tag }}"
           DATE=$(date -u +%Y%m%d)
           VERSION="${TAG}+rebuild.${DATE}"
           BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -127,7 +152,7 @@ jobs:
           platforms: linux/amd64
           tags: iplayer-arr:rebuild-candidate
           labels: |
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ steps.release.outputs.sha }}
             org.opencontainers.image.created=${{ steps.version.outputs.build_date }}
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
           build-args: |
@@ -160,7 +185,9 @@ jobs:
       # The labels override the revision, created and version labels the
       # image would otherwise inherit from ghcr.io/hotio/base, which name
       # hotio's commit and build rather than ours. release.yml gets the same
-      # three from docker/metadata-action. GitHub #55.
+      # three from docker/metadata-action. GitHub #55. The revision is the
+      # release tag's commit, the code built, not github.sha, which is the
+      # default branch's head the workflow ran from.
       - uses: docker/build-push-action@v6
         if: steps.check.outputs.changed == 'true'
         with:
@@ -171,7 +198,7 @@ jobs:
             ghcr.io/will-luck/iplayer-arr:latest
             docker.io/willluck/iplayer-arr:latest
           labels: |
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ steps.release.outputs.sha }}
             org.opencontainers.image.created=${{ steps.version.outputs.build_date }}
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
           build-args: |

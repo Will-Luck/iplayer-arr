@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The weekly rebuild, which refreshes the image when its base image
+  changes, built the default branch rather than the latest release, so
+  between releases the `latest` image could carry changes that had not
+  been released yet under the last release's version. The rebuild of
+  2026-11-15 published unreleased fixes as `v1.9.2+rebuild.20261115`.
+  The rebuild now builds the latest release tag, and the image's
+  revision label names that tag's commit.
+
 ## [1.9.3] - 2026-12-15
 
 ### Fixed
