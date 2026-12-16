@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.4] - 2026-12-16
+
 ### Fixed
 - A title search for a show the BBC numbers, made before Sonarr had
   searched the show by TVDB ID, returned a programme that iPlayer lists
