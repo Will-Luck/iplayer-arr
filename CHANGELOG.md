@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- A title search for a show the BBC numbers, made before Sonarr had
+  searched the show by TVDB ID, returned a programme that iPlayer lists
+  outside any series under a number guessed from its place in iPlayer's
+  list. MasterChef's "Festive Extravaganza: Champion of Champions" came
+  back for season 1 as `MasterChef.S01E23`, a 2005 episode it is not
+  (TheTVDB has it as S00E02). Such a guess, Series 1 and the
+  programme's position, now answers no season or episode search of a
+  show whose other episodes the BBC or TheTVDB numbers. A search for the
+  whole show still returns it, a special keeps its S00 number, a show
+  iPlayer numbers nowhere keeps its position numbers, and so does a show
+  whose override sets Force Position or a Force Series Number.
+  (Gitea #99)
 - The weekly rebuild, which refreshes the image when its base image
   changes, built the default branch rather than the latest release, so
   between releases the `latest` image could carry changes that had not

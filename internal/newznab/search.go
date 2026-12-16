@@ -507,13 +507,19 @@ func (h *Handler) writeResultsRSS(w http.ResponseWriter, r *http.Request, result
 	// is none of its episodes: Sonarr reads one only for a Daily series,
 	// which it searches by air date. The Celebrity Traitors' "Traitor or
 	// Faithful? Claudia Decides" answered every season and episode search
-	// as The.Celebrity.Traitors.2026.10.01. A daily search (by air date)
-	// and a search that asks no number are unchanged, and so is a search
-	// with a year as the season: Sonarr's season search of a Daily series
-	// sends season=<year> with no ep, and the dated programmes are its
-	// episodes (the numbering above skips it for the same reason). The
-	// programmes counted are those the loop below would filter: the same
-	// name, exact title and era gates. Gitea #100.
+	// as The.Celebrity.Traitors.2026.10.01 (Gitea #100). The same goes for
+	// Tier 2's guess of S01E<position> for a programme iPlayer lists
+	// outside any series: MasterChef's "Festive Extravaganza: Champion of
+	// Champions" answered season 1 as S01E23, and TheTVDB has it as
+	// S00E02 (Gitea #99). A special's S00E guess keeps its number, and so
+	// does a guess in a show whose override sets Force Position or Force
+	// Series Number, the numbering such a title carries. A daily search (by
+	// air date) and a search that asks no number are unchanged, and so is
+	// a search with a year as the season: Sonarr's season search of a
+	// Daily series sends season=<year> with no ep, and the dated
+	// programmes are its episodes (the numbering above skips it for the
+	// same reason). The programmes counted are those the loop below would
+	// filter: the same name, exact title and era gates.
 	showNumbered := false
 	if wantName != "" && filterDate == "" && filterSeason < 1900 && (filterSeason != noSeasonFilter || filterEp > 0) {
 		for i, res := range results {
@@ -559,8 +565,8 @@ func (h *Handler) writeResultsRSS(w http.ResponseWriter, r *http.Request, result
 		if !matchesSearchFilterFor(prog, override, wantName, theTVDB, filterDate, filterSeason, filterEp) {
 			continue
 		}
-		if showNumbered && unnumberedHatch(prog, override) {
-			log.Printf("[tvsearch] %s %q left out: a date title is no episode of a numbered show", res.PID, prog.Episode)
+		if showNumbered && unnumberedForNumberedShow(prog, override) {
+			log.Printf("[tvsearch] %s %q left out: a date title or position guess is no episode of a numbered show", res.PID, prog.Episode)
 			continue
 		}
 		// A doubtful number that TheTVDB has for another episode would
@@ -1333,6 +1339,34 @@ func unnumberedHatch(p *store.Programme, o *store.ShowOverride) bool {
 	}
 	_, _, ok := emittedNumber(p, o)
 	return !ok
+}
+
+// unnumberedForNumberedShow reports whether p, a programme of a numbered
+// show that passes matchesSearchFilter, answers no season or episode
+// search of the show: either it is unnumberedHatch (a date title), or its
+// number is Tier 2's guess of S01E<position>, for a programme with no BBC
+// numbers and none from TheTVDB. A special's S00E<position or MMDD> guess
+// is TierFull and stays, as it often matches TheTVDB's own number. A show
+// whose override sets the numbering of a Tier 2 title keeps the guess: the
+// user chose it. Gitea #99, #100.
+func unnumberedForNumberedShow(p *store.Programme, o *store.ShowOverride) bool {
+	if unnumberedHatch(p, o) {
+		return true
+	}
+	if p.Series != 0 || p.EpisodeNum != 0 || p.TVDBNumbered || positionNumbering(o) {
+		return false
+	}
+	_, tier := GenerateTitle(p, "720p", o)
+	return tier == store.TierPosition
+}
+
+// positionNumbering reports whether o sets the numbering GenerateTitle's
+// Tier 2 gives a programme: Force Position numbers the show by position,
+// and Force Series Number is the series the position goes out under. A
+// Series or Episode Offset shifts the BBC's numbers, and a Tier 2 title
+// carries none of them.
+func positionNumbering(o *store.ShowOverride) bool {
+	return o != nil && (o.ForcePosition || o.ForceSeriesNum > 0)
 }
 
 // wildcardBrowse runs the BrowseFresh fan-out and applies the
